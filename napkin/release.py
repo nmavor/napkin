@@ -37,7 +37,7 @@ import urllib.request
 from pathlib import Path
 
 from . import pacote
-from .plataforma import eh_windows, nomes_artefatos_build
+from .plataforma import alvo_gpu, eh_windows, nomes_artefatos_build
 
 URL_RELEASES = "https://github.com/mavizao/napkin/releases/download"
 TAMANHO_PARTE = 1_900_000_000
@@ -320,6 +320,11 @@ def _campos_recibo(pasta: Path) -> list[list[str]]:
     if not recibo.is_file():
         return []
     return [linha.split("\t", 1) for linha in recibo.read_text(encoding="utf-8").splitlines() if "\t" in linha]
+
+
+def alvo_do_build(pasta: Path) -> str:
+    """Os binários publicados e recibos anteriores ao porte são sempre gfx1151."""
+    return next((valor for chave, valor in _campos_recibo(pasta) if chave == "gpu_arch"), "gfx1151")
 
 
 def recibo_confere(pasta: Path, nomes: tuple[str, ...]) -> bool:
@@ -625,6 +630,8 @@ def _recusa_binarios(release: dict | None) -> str | None:
         return f"this release has no {sistema_atual().capitalize()} binaries"
     if eh_windows():
         return None
+    if alvo_gpu() == "gfx1150":
+        return "the published binaries target gfx1151; gfx1150 requires a local build"
     from .requisitos_linux import impedimentos
     return "; ".join(impedimentos(release.get("requisitos", {}))) or None
 
@@ -653,7 +660,7 @@ def _instalar_sem_binarios(modelo_id: str, molde: dict, fonte: dict, recusa: str
         else:
             pacote.instalar_pacote(modelo_id, pasta_pacote, pasta_pacote, pasta_pesos, com_visao=com_visao)
     shutil.rmtree(pasta_downloads / "extraido", ignore_errors=True)
-    if build_local(pasta_pacote):
+    if build_local(pasta_pacote) and alvo_do_build(pasta_pacote) == alvo_gpu():
         print(f"Engine package of {modelo_id} ready in {pasta_pacote}, with your own engine build")
         return
     print(f"The prebuilt engine binaries of {modelo_id} were not installed: {recusa}.\n"

@@ -24,6 +24,7 @@
  * @llmdoc Sem MOE_WMMA<V>, todos os slots usam exclusivamente VALU com paridade bit a bit contra a referência.
  */
 #pragma once
+#include "../alvo_gpu.h"
 #include <hip/hip_runtime.h>
 #include <cmath>
 #include <cstdint>
@@ -54,8 +55,8 @@ inline constexpr uint32_t LINHAS_WMMA_MOE = 64u;
 /** Cargas de 4 KiB que cobrem o código do gate+up: ele cresce com os passos por linha do modelo e com os ramos de mais vagas. */
 template <int V>
 inline constexpr int CARGAS_CODIGO_GU = f3moe::OCULTO > 2048 ? (V == 1 ? 10 : 16) : (V == 1 ? 7 : 11);
-/** Grupos de trabalho do gate+up e do down: 5 em cada um dos 20 WGPs. */
-inline constexpr uint32_t GRADE_MOE = 100u;
+/** Grupos de trabalho do gate+up e do down: 5 por WGP. */
+inline constexpr uint32_t GRADE_MOE = 5u * napkin_gpu::wgps;
 
 /**
  * Custo de um passo de ladrilhos do slot, com o do gate+up nos 16 bits baixos e o do down nos 16 altos.
@@ -1163,7 +1164,7 @@ moe_down_hibrido_lote_m16(f3moe::BancoExperts b,
  *
  * @tparam V número de vagas do conjunto (1..4)
  * @llmdoc A LDS do grupo guarda x inteiro (4 KiB por token) e depois h, uma parte por onda, com as linhas de um bloco de
- *   tokens. A grade ocupa os 128 KiB de LDS de cada um dos 20 WGPs com 1, 2 e 4 vagas.
+ *   tokens. Dimensionar a grade pelo número de WGPs do alvo.
  */
 template <int V>
 struct FormaMoEFundido {
@@ -1171,7 +1172,7 @@ struct FormaMoEFundido {
     static constexpr int BLOCO = V == 1 ? 4 : 8;              ///< tokens calculados por passada sobre os pesos
     static constexpr int BLOCOS = V <= 2 ? 1 : 2;             ///< passadas no slot com todos os tokens
     static constexpr int LINHAS_X = V <= 2 ? 4 * V : 16;      ///< linhas de x na LDS
-    static constexpr uint32_t GRADE = V <= 2 ? 80u : 40u;     ///< grupos de trabalho do lançamento
+    static constexpr uint32_t GRADE = (V <= 2 ? 4u : 2u) * napkin_gpu::wgps;
     static constexpr int CARGAS_CODIGO = V == 1 ? 8 : 11;  ///< cargas de 4 KiB que cobrem o código
 };
 

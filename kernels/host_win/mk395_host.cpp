@@ -42,6 +42,7 @@
 //   O nível quente do Engram é dimensionado por último, com a memória livre menos 2 GiB (engram_sincrono.h,
 //   dimensionar_nivel_quente): abaixo do mínimo de um passo, a abertura falha. O protocolo é separado antes da leitura
 //   das opções, então toda recusa sai no stderr.
+#include "verificar_gpu.h"
 #if defined(MK395_MODELO_MISTRAL5_NANO)
 // Motor nativo gfx1151 do Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview`): 44 blocos físicos + MTP depth=3.
 // Compila só os kernels do Mistral 5 Nano, com o mesmo símbolo ABI
@@ -749,6 +750,7 @@ int executar_motor_mistral5(int argc,char** argv,const InterfaceMotor& residente
 #endif
         const OpcoesMistral5 o=ler_opcoes_mistral5(argc,argv);
         if(hipSetDevice(0)!=hipSuccess) throw std::runtime_error("mistral5: hipSetDevice(0) failed");
+        verificar_gpu_napkin();
 
         if(residentes.quantidade_bancos!=1u || residentes.bancos==nullptr) {
             throw std::runtime_error("mistral5: the engine takes one weight bank from the resident, got "+
@@ -3279,6 +3281,7 @@ int executar_motor(int argc,char** argv,const InterfaceMotor& residentes) {
         const Opcoes o=ler_opcoes(argc,argv);
         marcar_memoria_troca("motor_inicio");
         HIPW(hipSetDevice(0));
+        verificar_gpu_napkin();
         hipDeviceProp_t prop{};HIPW(hipGetDeviceProperties(&prop,0));
         int coop=0,khz=0;
         HIPW(hipDeviceGetAttribute(&coop,hipDeviceAttributeCooperativeLaunch,0));

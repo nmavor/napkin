@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import signal
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -35,6 +36,14 @@ def eh_windows() -> bool:
     @return bool Verdadeiro em `os.name == "nt"`.
     """
     return os.name == "nt"
+
+
+def alvo_gpu() -> str:
+    """Alvo explícito: a topologia KFD não determina a ordem dos dispositivos HIP."""
+    alvo = os.environ.get("NAPKIN_GPU_ARCH", "gfx1151")
+    if alvo == "gfx1151" or (alvo == "gfx1150" and sys.platform == "linux"):
+        return alvo
+    raise SystemExit("NAPKIN_GPU_ARCH must be gfx1151 or, on Linux only, gfx1150 (experimental Radeon 890M)")
 
 
 def nomes_artefatos_build() -> tuple[str, str]:

@@ -29,20 +29,17 @@ import shutil
 import socket
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cli import (NOME_DLL_MOTOR, NOME_EXECUTAVEL_RESIDENTE, PASTA_DADOS_RESIDENTE, PASTA_KERNELS_PADRAO, RAIZ,
                   modelo_do_catalogo)
 from . import rocm
-from .plataforma import eh_windows
+from .plataforma import alvo_gpu, eh_windows
 from .residente import NOME_REGISTRO, gravar_texto_atomico, residente_registrado_vivo
 
 FONTES = RAIZ / "kernels"
 """Raiz das fontes do motor (`host_win`, `native/gfx1151`, `referencias`)."""
-
-ALVO_GPU = "gfx1151"
-"""Arquitetura da GPU (Radeon 8060S)."""
 
 MACROS_FIXAS = ("_ENABLE_EXTENDED_ALIGNED_STORAGE=1",)
 """Macros de todo build da DLL e do residente."""
@@ -151,6 +148,7 @@ class Ferramentas:
     msvc: Path | None
     kit_um: Path | None
     xrt: Path | None
+    alvo: str = field(default_factory=alvo_gpu, init=False)
 
 
 def pastas_lib() -> list[Path]:
@@ -302,6 +300,8 @@ def sdk_para_compilar(modelo_id: str, ensaio: bool, sem_perguntar: bool) -> Path
     """
     sdk = rocm.para_compilar() if eh_windows() else localizar_rocm_linux(permitir_extrair=True)
     if sdk is None:
+        if alvo_gpu() == "gfx1150":
+            raise SystemExit("Set ROCM_PATH to a Linux HIP SDK with gfx1150 support before building")
         if ensaio:
             raise SystemExit(f"ROCm {rocm.VERSAO} for compiling is not installed: 'napkin build {modelo_id}' (without "
                              "--dry-run) offers to install it")
@@ -393,12 +393,13 @@ def argv_comum_host(f: Ferramentas, sdk_hip: Path | None = None) -> list[str]:
     @llmdoc Windows usa `clang.exe --driver-mode=g++`; Linux usa `clang++ -x hip`.
     """
     if eh_windows():
-        return [str(f.sdk / "lib" / "llvm" / "bin" / "clang.exe"), "--driver-mode=g++", f"--offload-arch={ALVO_GPU}",
+        return [str(f.sdk / "lib" / "llvm" / "bin" / "clang.exe"), "--driver-mode=g++", f"--offload-arch={f.alvo}",
                 f"--hip-path={f.sdk}", f"--rocm-path={f.sdk}",
                 f"--rocm-device-lib-path={f.sdk / 'lib' / 'llvm' / 'amdgcn' / 'bitcode'}",
                 "-O3", "-Rpass-analysis=kernel-resource-usage", "-std=c++20", "-Wno-unused-command-line-argument"]
     raiz_hip = sdk_hip or f.sdk
-    return [str(f.sdk / "lib" / "llvm" / "bin" / "clang++"), "-x", "hip", f"--offload-arch={ALVO_GPU}",
+    return [str(f.sdk / "lib" / "llvm" / "bin" / "clang++"), "-x", "hip", f"--offload-arch={f.alvo}",
+            *(["-DNAPKIN_GFX1150=1"] if f.alvo == "gfx1150" else []),
             f"--hip-path={raiz_hip}", f"--rocm-path={raiz_hip}",
             f"--rocm-device-lib-path={f.sdk / 'lib' / 'llvm' / 'amdgcn' / 'bitcode'}",
             "-O3", "-Rpass-analysis=kernel-resource-usage", "-std=c++20", "-Wno-unused-command-line-argument"]
@@ -476,13 +477,13 @@ def argv_ligar_dll(f: Ferramentas, objetos: list[Path], saida: Path,
     """
     if eh_windows():
         return [str(f.sdk / "lib" / "llvm" / "bin" / "clang.exe"), "--driver-mode=g++",
-                f"--offload-arch={ALVO_GPU}", f"--hip-path={f.sdk}", f"--rocm-path={f.sdk}",
+                f"--offload-arch={f.alvo}", f"--hip-path={f.sdk}", f"--rocm-path={f.sdk}",
                 *argv_ligacao(f), "-shared", *(str(obj) for obj in objetos),
                 "-Wl,/DELAYLOAD:xrt_coreutil.dll",
                 str(f.kit_um / "dxcore.lib"), str(f.kit_um / "Gdi32.Lib"),
                 str(f.xrt / "lib" / "xrt_coreutil.lib"), str(f.msvc / "delayimp.lib"), "-o", str(saida)]
     raiz_hip = sdk_hip or f.sdk
-    return [str(f.sdk / "lib" / "llvm" / "bin" / "clang++"), f"--offload-arch={ALVO_GPU}",
+    return [str(f.sdk / "lib" / "llvm" / "bin" / "clang++"), f"--offload-arch={f.alvo}",
             f"--hip-path={raiz_hip}", f"--rocm-path={raiz_hip}",
             *argv_ligacao(f, sdk_hip), "-shared", "-fPIC", "-fvisibility=hidden",
             *(str(obj) for obj in objetos), "-lrt", "-ldl", "-pthread", "-o", str(saida)]
@@ -848,6 +849,7 @@ def build(modelo_id: str, ensaio: bool, sem_perguntar: bool = False) -> int:
             pastas das ferramentas, os argv anonimizados (`anonimizar`) e o SHA-256 de cada saída pública.
     """
     from concurrent.futures import ThreadPoolExecutor
+    alvo_gpu()  # Rejeitar alvo inválido antes de procurar/instalar o SDK.
     modelo = modelo_do_catalogo(modelo_id)
     macros = modelo.get("build_macros")
     if not isinstance(macros, list) or not all(isinstance(m, str) for m in macros):
@@ -928,7 +930,7 @@ def build(modelo_id: str, ensaio: bool, sem_perguntar: bool = False) -> int:
         formatar_argv = shlex.join
     linhas = [f"data\t{datetime.datetime.now().astimezone().isoformat(timespec='seconds')}",
               f"modelo\t{modelo['id']}", f"commit\t{commit_repositorio()}", f"origem\t{origem_build()}",
-              f"rocm_sdk\t{rocm_sdk_ver}", f"clang\t{versao_clang(f)}",
+              f"gpu_arch\t{f.alvo}", f"rocm_sdk\t{rocm_sdk_ver}", f"clang\t{versao_clang(f)}",
               f"msvc\t{anonimizar(str(f.msvc)) if f.msvc else 'n/a'}",
               f"windows_sdk\t{anonimizar(str(f.kit_um)) if f.kit_um else 'n/a'}",
               f"xrt\t{anonimizar(str(f.xrt)) if f.xrt else 'n/a'}"]

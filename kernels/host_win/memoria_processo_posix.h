@@ -69,25 +69,17 @@ inline bool ler_u64_sysfs(const std::filesystem::path& caminho,uint64_t& saida) 
 }
 
 /**
- * Localiza o primeiro diretório `device/` DRM de GPU AMD (vendor 0x1002) com `mem_info_vram_total`.
+ * Localiza o dispositivo PCI do adaptador HIP 0, mesmo quando a primeira placa DRM é outra.
  *
  * @return std::filesystem::path caminho do dispositivo ou vazio se indisponível
  * @llmdoc Só leitura; no WSL sem /dev/kfd ou /sys/class/drm devolve vazio sem erro.
  */
 inline std::filesystem::path localizar_device_amdgpu() {
     std::error_code ec;
-    const std::filesystem::path raiz("/sys/class/drm");
-    if(!std::filesystem::is_directory(raiz,ec)) return {};
-    for(const auto& ent:std::filesystem::directory_iterator(raiz,ec)) {
-        const std::string nome=ent.path().filename().string();
-        if(nome.rfind("card",0)!=0 || nome.find('-')!=std::string::npos) continue;
-        const auto dev=ent.path()/"device";
-        std::ifstream fv(dev/"vendor");
-        std::string vendor;
-        if(!(fv>>vendor)) continue;
-        if(vendor!="0x1002" && vendor!="0X1002") continue;
-        if(std::filesystem::is_regular_file(dev/"mem_info_vram_total",ec)) return dev;
-    }
+    char bdf[32]{};
+    if(hipDeviceGetPCIBusId(bdf,sizeof(bdf),0)!=hipSuccess) return {};
+    const auto dev=std::filesystem::path("/sys/bus/pci/devices")/bdf;
+    if(std::filesystem::is_regular_file(dev/"mem_info_vram_total",ec)) return dev;
     return {};
 }
 

@@ -41,6 +41,7 @@
 #endif
 #include <hip/hip_runtime.h>
 #include <hip/hip_version.h>
+#include "verificar_gpu.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -292,6 +293,7 @@ struct Residente {
 void carregar(Residente& r) {
     const auto t0=std::chrono::steady_clock::now();
     HIPR(hipSetDevice(0));
+    verificar_gpu_napkin();
     hipDeviceProp_t prop{};HIPR(hipGetDeviceProperties(&prop,0));
     size_t livre0=0,total=0;HIPR(hipMemGetInfo(&livre0,&total));
     std::printf("device=%s arch=%s memory_free=%.2fGiB total=%.2fGiB\n",prop.name,prop.gcnArchName,

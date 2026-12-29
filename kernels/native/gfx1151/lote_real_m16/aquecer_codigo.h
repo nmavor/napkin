@@ -13,6 +13,7 @@
 #pragma once
 #include <hip/hip_runtime.h>
 #include <cstdint>
+#include "../alvo_gpu.h"
 
 namespace megakernel::lote_real_m16 {
 
@@ -26,7 +27,7 @@ template <int CARGAS>
 class CodigoAquecido {
     static_assert(CARGAS >= 1 && CARGAS <= 16, "code warm-up covers 4 to 64 KiB");
     /** Grupos de trabalho que leem: o despacho põe os primeiros um em cada WGP. */
-    static constexpr uint32_t GRUPOS = 20u;
+    static constexpr uint32_t GRUPOS = napkin_gpu::wgps;
     uint32_t lido[CARGAS];
     bool ativa;
 

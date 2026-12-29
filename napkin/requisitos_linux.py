@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 from . import rocm
+from .plataforma import alvo_gpu
 
 ROCM_RECOMENDADO = rocm.SERIE
 """Série do ROCm com que os binários Linux são compilados e testados."""
@@ -147,14 +148,15 @@ def situacao_rocm() -> tuple[str, str, str]:
             diferente de ROCM_RECOMENDADO é só aviso.
     """
     pasta = pasta_hip()
+    dica = ("set ROCM_PATH to a HIP SDK with gfx1150 support" if alvo_gpu() == "gfx1150" else INSTALAR_ROCM)
     if pasta is None:
-        return "fail", "ROCm not found", f"Install ROCm {ROCM_RECOMENDADO}: {INSTALAR_ROCM}. For another folder, set ROCM_PATH."
+        return "fail", "ROCm not found", f"Install ROCm {ROCM_RECOMENDADO}: {dica}."
     raiz = pasta.resolve().parent
     versao = rocm.versao_de(raiz)
     descricao = f"ROCm {versao or '(unknown version)'} in {raiz}"
     if versao.startswith("10.2.") and Path("/dev/dxg").exists():
         return "fail", descricao, (f"ROCm 10.2 hangs on WSL2 (ROCm/TheRock#10097). Use ROCm {ROCM_RECOMENDADO}: "
-                                   f"{INSTALAR_ROCM}.")
+                                   f"{dica}.")
     if not versao.startswith(ROCM_RECOMENDADO + "."):
-        return "warn", descricao, f"NAPKIN on Linux is tested with ROCm {ROCM_RECOMENDADO}: {INSTALAR_ROCM}."
+        return "warn", descricao, f"NAPKIN on Linux is tested with ROCm {ROCM_RECOMENDADO}: {dica}."
     return "ok", descricao, ""

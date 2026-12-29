@@ -4,6 +4,12 @@
 
 <h1 align="center">NAPKIN</h1>
 
+> **Experimental Radeon 890M fork (Linux, `gfx1150`).** This fork adds an opt-in build for the
+> Ryzen AI 9 HX 370 and its XDNA 2 NPU. Qwen4-35B-A3B passed a 131,008-token retrieval test
+> on a 96 GiB system. See the [port and test results](docs/GFX1150.md) and
+> [build instructions](docs/BUILDING.md#experimental-linux-build-for-the-radeon-890m).
+> The default target and upstream performance figures below refer to the Ryzen AI Max+ 395 (`gfx1151`).
+
 <p align="center">
   <strong>Run large language models on an AMD Ryzen AI Max+ 395, on Windows 11 or Linux.</strong><br>
   A native inference engine written for one chip: its GPU, its NPU and its 128 GB of shared memory.

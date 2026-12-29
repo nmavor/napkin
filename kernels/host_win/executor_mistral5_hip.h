@@ -16,6 +16,7 @@
  * @llmdoc Os kernels compilam para `gfx1151` sem scratch nem spill.
  */
 #pragma once
+#include "../native/gfx1151/alvo_gpu.h"
 
 #include <hip/hip_runtime.h>
 #include <initializer_list>
@@ -2248,7 +2249,7 @@ public:
         const uint32_t px = (passo_x != 0u) ? passo_x : m.colunas;
         const uint32_t py = (passo_y != 0u) ? passo_y : m.linhas;
         const uint32_t faixas_m = (tokens + GEMM_MT - 1u) / GEMM_MT;
-        constexpr uint32_t WGPS = 20u;  // da gfx1151
+        constexpr uint32_t WGPS = napkin_gpu::wgps;
         // Turnos por WGP até o último grupo acabar. O largo divide melhor cada leitura (o estreito custa ~15% a mais por linha), mas
         // com poucos grupos o último turno dele fica quase vazio.
         auto turnos = [](uint32_t grupos) { return (grupos + WGPS - 1u) / WGPS; };

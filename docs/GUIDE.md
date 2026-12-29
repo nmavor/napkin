@@ -63,6 +63,27 @@ For file access and development on WSL2 (not a substitute for NPU access):
 
 ### NPU firmware on Linux
 
+**Check the PCI revision first.** The commands below apply only to Strix Halo (`1022:17f0`, revision `0x11`).
+For the experimental Radeon 890M port on Strix Point (`1022:17f0`, revision `0x10`), use
+[`amdnpu/17f0_10`](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/main/amdnpu/17f0_10).
+Linux firmware maps that device's `npu_7.sbin` to `npu.sbin.1.1.2.64`. This version passed the
+Qwen4 E3 kernel test. Do not install `17f0_11` files on it.
+
+```bash
+cat /sys/class/accel/accel0/device/{vendor,device,revision,fw_version}
+readlink -f /lib/firmware/amdnpu/17f0_10/npu_7.sbin
+```
+
+For a future Strix Point update, check the [WHENCE mapping](https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/WHENCE)
+for `amdnpu/17f0_10/npu_7.sbin`. Prefer a distribution package containing that exact target and link.
+Back up both the file and symlink, including any overrides in `/lib/firmware/updates`. On Debian derivatives
+check `apt-cache policy firmware-amd-graphics` and the package file list first; older packages only include
+the legacy `npu.sbin`. During a maintenance window, stop NPU users, install the verified update, rebuild
+the initramfs if it contains the firmware and reboot. Verify `fw_version` and repeat the E3 test.
+For rollback restore the saved file and link, rebuild the initramfs if applicable and reboot.
+
+#### Strix Halo only (revision 0x11)
+
 The `linux-firmware` package of Ubuntu 24.04 only has version `1.0.0.166`. With it the engine starts, but the first NPU batch fails and the
 request returns HTTP 500. Check the version that is loaded:
 

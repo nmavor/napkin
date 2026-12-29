@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import variantes
-from .plataforma import eh_windows, memoria_host_livre, memoria_host_total_gb, nomes_artefatos_build
+from .plataforma import alvo_gpu, eh_windows, memoria_host_livre, memoria_host_total_gb, nomes_artefatos_build
 
 RAIZ = Path(__file__).resolve().parent.parent
 """Pasta do NAPKIN (onde o repositório foi clonado)."""
@@ -705,6 +705,12 @@ def resolver_kernels(modelo: dict, kernels_dados: str | None) -> str:
     if not os.path.isfile(executavel):
         raise SystemExit(f"engine build for {modelo['id']} not found in {pasta} (missing {NOME_EXECUTAVEL_RESIDENTE}): "
                          f"install it with 'napkin pull {modelo['id']}', or pass the folder with --kernels <folder>")
+    from .release import alvo_do_build
+    alvo = alvo_gpu()
+    compilado = alvo_do_build(Path(pasta))
+    if compilado != alvo:
+        raise SystemExit(f"Engine in {pasta} targets {compilado}, NAPKIN_GPU_ARCH={alvo}; "
+                         f"select the correct target or run 'napkin build {motor_id}'")
     return executavel
 
 
@@ -979,6 +985,10 @@ def validar_politica_npu_modelo(modelo: dict, molde: dict, *, estado_residente: 
     disponivel, motivo = npu_disponivel(estado_residente)
     if not disponivel:
         raise SystemExit(f"{modelo['id']}: NPU required but unavailable ({motivo})")
+    if alvo_gpu() == "gfx1150":
+        for resultado in (conferir_gpu(), conferir_npu()):
+            if resultado.estado == "fail":
+                raise SystemExit(f"{modelo['id']}: {resultado.mensagem}")
 
 
 MODELOS_MODO_ECO = ("qwen4-35b-a3b", "qwen3.8-flash-next", "mistral-5-nano")
@@ -992,6 +1002,8 @@ def validar_modo_eco_modelo(modelo: dict) -> None:
     @return None
     @throws SystemExit Se o motor base do modelo não estiver em `MODELOS_MODO_ECO`.
     """
+    if alvo_gpu() == "gfx1150":
+        raise SystemExit("--eco-mode is disabled for experimental gfx1150 builds")
     if variantes.id_motor(modelo) not in MODELOS_MODO_ECO:
         aceitos = ", ".join(MODELOS_MODO_ECO)
         raise SystemExit(f"{modelo['id']}: --eco-mode is only supported on {aceitos} (< 40 W APU profile)")
@@ -1590,8 +1602,47 @@ def conferir_windows() -> Resultado:
     return Resultado("Windows", "ok", f"{so['Caption']} build {build}")
 
 
+def gpus_kfd() -> list[dict[str, str]]:
+    """Lê a arquitetura e o render node da mesma entrada KFD (a ordem HIP pode diferir)."""
+    gpus = []
+    for prop in sorted(Path("/sys/class/kfd/kfd/topology/nodes").glob("*/properties")):
+        try:
+            linhas = prop.read_text(encoding="ascii", errors="replace").splitlines()
+        except OSError:
+            continue
+        dados = dict(campos for linha in linhas if len(campos := linha.split()) == 2)
+        if dados.get("gfx_target_version", "0") != "0":
+            gpus.append(dados)
+    return gpus
+
+
+def gpu_alvo_kfd(gpus: list[dict[str, str]]) -> dict[str, str]:
+    alvo = alvo_gpu()
+    versao_kfd = {"gfx1150": "110500", "gfx1151": "110501"}[alvo]
+    candidatas = [g for g in gpus if g["gfx_target_version"] == versao_kfd]
+    if len(candidatas) != 1:
+        encontrados = ", ".join(g["gfx_target_version"] for g in gpus) or "none"
+        raise RuntimeError(f"Expected one {alvo} in KFD topology (found: {encontrados})")
+    gpu = candidatas[0]
+    if alvo == "gfx1150" and (gpu.get("simd_count"), gpu.get("simd_per_cu"), gpu.get("wave_front_size")) != (
+            "32", "2", "32"):
+        raise RuntimeError("Experimental gfx1150 support requires Radeon 890M (16 CUs, wave32)")
+    if not gpu.get("drm_render_minor", "").isdigit():
+        raise RuntimeError(f"Missing DRM render node for {alvo}")
+    return gpu
+
+
+def dispositivos_memoria_linux() -> list[Path]:
+    """Não somar a VRAM de uma GPU discreta à RAM física da APU."""
+    gpus = gpus_kfd()
+    if alvo_gpu() == "gfx1151" and not gpus:
+        return sorted(Path("/sys/class/drm").glob("card*/device"))
+    minor = gpu_alvo_kfd(gpus)["drm_render_minor"]
+    return [Path(f"/sys/class/drm/renderD{minor}/device")]
+
+
 def conferir_gpu() -> Resultado:
-    """Confere a GPU Radeon 8060S (`gfx1151`) e o driver de vídeo/KFD.
+    """Confere a GPU do build e o driver de vídeo/KFD.
 
     @return Resultado Falha sem a GPU; aviso com driver mais antigo que o testado.
     @llmdoc Windows lê Win32_VideoController; Linux lê `/dev/kfd` e a topologia KFD em `/sys/class/kfd`.
@@ -1603,23 +1654,18 @@ def conferir_gpu() -> Resultado:
                                  "WSL2 works for development/testing; production Linux target is bare-metal amdgpu/ROCm (/dev/kfd).")
             return Resultado("GPU", "fail", "/dev/kfd not found",
                              "Run on bare-metal Linux with amdgpu/ROCm (/dev/kfd) and add your user to 'render' and 'video'.")
-        nos = sorted(Path("/sys/class/kfd/kfd/topology/nodes").glob("*/properties"))
-        alvos = []
-        for prop in nos:
-            try:
-                txt = prop.read_text(encoding="ascii", errors="replace")
-            except OSError:
-                continue
-            for ln in txt.splitlines():
-                if ln.startswith("gfx_target_version "):
-                    ver = ln.split()[1]
-                    if ver != "0":
-                        alvos.append(ver)
-        if any(v == "110501" for v in alvos):
-            return Resultado("GPU", "ok", "AMD gfx1151 (Radeon 8060S) via /dev/kfd")
-        encontrados = ", ".join(alvos) or "none"
-        return Resultado("GPU", "fail", f"gfx1151 not found in KFD topology (found: {encontrados})",
-                         "NAPKIN targets AMD Ryzen AI Max (Strix Halo, gfx1151).")
+        try:
+            gpu = gpu_alvo_kfd(gpus_kfd())
+        except RuntimeError as erro:
+            return Resultado("GPU", "fail", str(erro),
+                             "Default: gfx1151. For experimental 890M builds set NAPKIN_GPU_ARCH=gfx1150.")
+        render = f"/dev/dri/renderD{gpu['drm_render_minor']}"
+        if alvo_gpu() == "gfx1150":
+            if not all(os.access(p, os.R_OK | os.W_OK) for p in ("/dev/kfd", render)):
+                return Resultado("GPU", "fail", f"Need read/write access to /dev/kfd and {render}")
+            return Resultado("GPU", "warn", f"Experimental Radeon 890M (gfx1150), {render}",
+                             "Use a local build and verify the 890M is the only HIP device visible at runtime.")
+        return Resultado("GPU", "ok", f"AMD gfx1151 (Radeon 8060S) via {render}")
     adaptadores = como_lista(powershell_json("Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion"))
     gpu = next((a for a in adaptadores if "8060S" in (a.get("Name") or "")), None)
     if gpu is None:
@@ -1647,17 +1693,31 @@ def conferir_npu() -> Resultado:
                              "Run NAPKIN on Windows or native Linux with the NPU driver.")
         disponivel, motivo = npu_disponivel()
         if disponivel:
-            testado = ".".join(map(str, FIRMWARE_NPU_LINUX_TESTADO))
+            dispositivo = Path("/sys/class/accel/accel0/device")
+            minimo = FIRMWARE_NPU_LINUX_TESTADO
+            if alvo_gpu() == "gfx1150":
+                try:
+                    pci = tuple(int((dispositivo / campo).read_text(encoding="ascii"), 16)
+                                for campo in ("vendor", "device", "revision"))
+                except (OSError, ValueError):
+                    return Resultado("NPU", "fail", "Cannot verify NPU PCI revision for firmware selection")
+                if pci != (0x1022, 0x17f0, 0x10):
+                    return Resultado("NPU", "fail", "Experimental gfx1150 firmware check requires 1022:17f0 rev 10")
+                minimo = (1, 1, 2, 64)
+            testado = ".".join(map(str, minimo))
             dica = (f"Install the current NPU firmware (tested: {testado}): "
                     "see \"NPU firmware on Linux\" in docs/GUIDE.md.")
+            estado_fw = "fail" if alvo_gpu() == "gfx1150" else "warn"
+            if alvo_gpu() == "gfx1150":
+                dica = f"Verify amdnpu/17f0_10/npu_7.sbin (tested: {testado}). Do not use Strix Halo firmware."
             try:
-                texto_fw = Path("/sys/class/accel/accel0/device/fw_version").read_text(encoding="ascii").strip()
-                antigo = versao(texto_fw) < FIRMWARE_NPU_LINUX_TESTADO
+                texto_fw = (dispositivo / "fw_version").read_text(encoding="ascii").strip()
+                antigo = versao(texto_fw) < minimo
             except (OSError, ValueError):
-                return Resultado("NPU", "warn", f"{DISPOSITIVO_NPU_LINUX}, unknown firmware version", dica)
+                return Resultado("NPU", estado_fw, f"{DISPOSITIVO_NPU_LINUX}, unknown firmware version", dica)
             if antigo:
-                return Resultado("NPU", "warn",
-                                 f"{DISPOSITIVO_NPU_LINUX}, firmware {texto_fw} is too old: NPU batches fail", dica)
+                return Resultado("NPU", estado_fw,
+                                 f"{DISPOSITIVO_NPU_LINUX}, firmware {texto_fw} is below {testado}", dica)
             return Resultado("NPU", "ok", f"{DISPOSITIVO_NPU_LINUX}, firmware {texto_fw}")
         sem_permissao = DISPOSITIVO_NPU_LINUX.exists()
         return Resultado("NPU", "fail", f"NPU required: {motivo}",
@@ -1715,7 +1775,7 @@ def memoria_gpu_gb() -> float:
             máquina virtual, então a pergunta vai ao Windows.
     """
     if not eh_windows() and not gpu_do_windows():
-        for dev in sorted(Path("/sys/class/drm").glob("card*/device")):
+        for dev in dispositivos_memoria_linux():
             vendor = dev / "vendor"
             if not vendor.is_file():
                 continue
@@ -1728,6 +1788,8 @@ def memoria_gpu_gb() -> float:
                       (int(gtt.read_text(encoding="ascii").strip()) if gtt.is_file() else 0)
                 if tot > 0:
                     return tot / 2**30
+        if alvo_gpu() == "gfx1150":
+            raise RuntimeError("Cannot verify gfx1150 VRAM and GTT in sysfs")
         return memoria_host_total_gb() * 0.5
     bruto = powershell(f"(Get-ItemProperty '{CHAVE_CLASSE_VIDEO}').'HardwareInformation.qwMemorySize'")
     if not bruto:
@@ -1753,7 +1815,7 @@ def memoria_fisica_gb() -> float:
         except OSError as erro:
             raise RuntimeError(f"cannot read the installed RAM from {blocos}: {erro}") from erro
         ram = len(list(blocos.glob("memory[0-9]*"))) * tamanho / 2**30
-        for dev in sorted(Path("/sys/class/drm").glob("card*/device")):
+        for dev in dispositivos_memoria_linux():
             vendor = dev / "vendor"
             vram = dev / "mem_info_vram_total"
             if not (vendor.is_file() and vram.is_file()):
@@ -1808,6 +1870,10 @@ def conferir_memoria(modelo_pedido: str | None) -> Resultado:
         modelo = modelo_por_id(modelo_pedido)
         exigencia = modelo["memory"]
         if not memoria_cabe(exigencia, gpu, fisica):
+            if alvo_gpu() == "gfx1150":
+                return Resultado("Memory", "fail", f"{leitura}; below the validated configuration for {modelo['name']}",
+                                 f"Catalog: {exigencia['gpu_dedicated_gb']} GB GPU / "
+                                 f"{exigencia['physical_ram_gb']} GB RAM. Shared GTT is included in GPU capacity.")
             return Resultado("Memory", "fail", f"{leitura}; {modelo['name']} needs GPU {exigencia['gpu_dedicated_gb']} "
                              f"GB of {exigencia['physical_ram_gb']} GB",
                              f"Assign at least {exigencia['gpu_dedicated_gb']} GB to the GPU (Variable Graphics Memory "
@@ -1893,10 +1959,11 @@ def carregar_catalogo() -> list[dict]:
     return dados["modelos"]
 
 
-def conferir_disco(pasta: Path) -> Resultado:
-    """Confere o disco livre na unidade dos pesos contra o modelo de produção do catálogo.
+def conferir_disco(pasta: Path, modelo: str | None = None) -> Resultado:
+    """Confere o disco livre para o modelo escolhido ou o primeiro modelo de produção.
 
     @param pasta Raiz dos pesos.
+    @param modelo Id opcional do modelo.
     @return Resultado Aviso quando não cabe a pasta de pesos do modelo de produção ainda não baixado.
     @llmdoc O `pull` confere de novo, com o modelo escolhido. Com os pesos do modelo de produção já completos em
             `<pasta>\\<id>` (`pesos_prontos`), não há o que baixar e o disco não é aviso.
@@ -1906,7 +1973,8 @@ def conferir_disco(pasta: Path) -> Resultado:
         alvo = alvo.parent
     livre = shutil.disk_usage(alvo).free / 2**30
     rotulo_unidade = Path(alvo).anchor if eh_windows() else str(alvo)
-    producao = next((m for m in carregar_catalogo() if m["status"] == "production"), None)
+    producao = (modelo_do_catalogo(variantes.id_motor(modelo_por_id(modelo))) if modelo
+                else next((m for m in carregar_catalogo() if m["status"] == "production"), None))
     if producao and pesos_prontos(pasta / producao["id"], producao):
         return Resultado("Disk", "ok", f"{livre:.0f} GB free on {rotulo_unidade} ({producao['name']} already "
                          "downloaded)")
@@ -2019,10 +2087,11 @@ def config(argumentos: argparse.Namespace) -> int:
     return 0
 
 
-def _conferir_disco_configurado(weights_root: Path | None) -> Resultado:
+def _conferir_disco_configurado(weights_root: Path | None, modelo: str | None = None) -> Resultado:
     """Resolve `weights_root` (ou `pasta_pesos_raiz()`) e executa `conferir_disco` sem derrubar `doctor`.
 
     @param weights_root Pasta de `--weights-root`, ou None para consultar `pasta_pesos_raiz()`.
+    @param modelo Id opcional do modelo.
     @return Resultado Resultado da conferência de disco ou falha descritiva de `dados/config.json`.
     """
     try:
@@ -2030,7 +2099,7 @@ def _conferir_disco_configurado(weights_root: Path | None) -> Resultado:
     except SystemExit as erro:
         return Resultado("Disk", "fail", f"invalid weights_dir configuration: {erro}",
                          "Fix or reset dados/config.json with 'napkin config --reset'.")
-    return conferir_disco(raiz_pesos)
+    return conferir_disco(raiz_pesos, modelo)
 
 
 def doctor(argumentos: argparse.Namespace) -> int:
@@ -2044,7 +2113,8 @@ def doctor(argumentos: argparse.Namespace) -> int:
             `dados/config.json` reportado na conferência de disco sem abortar as demais.
     """
     conferencias = [conferir_windows, conferir_gpu, conferir_npu, lambda: conferir_memoria(argumentos.model),
-                    conferir_energia, conferir_paginacao, lambda: _conferir_disco_configurado(argumentos.weights_root),
+                    conferir_energia, conferir_paginacao,
+                    lambda: _conferir_disco_configurado(argumentos.weights_root, argumentos.model),
                     conferir_python_rocm, conferir_ferramentas_build]
     resultados = []
     for conferencia in conferencias:
@@ -2085,7 +2155,10 @@ def pull(argumentos: argparse.Namespace) -> int:
             instalar_motor(pedido["base"])
             return 0
     modelos = carregar_catalogo()
-    leituras = ler_memoria()
+    try:
+        leituras = ler_memoria()
+    except RuntimeError as erro:
+        raise SystemExit(f"Cannot verify model memory: {erro}") from None
     raiz = argumentos.weights_root if argumentos.weights_root is not None else pasta_pesos_raiz()
     raiz.mkdir(parents=True, exist_ok=True)
     livre = shutil.disk_usage(raiz).free / 2**30

@@ -19,6 +19,7 @@
 #include <functional>
 #include <string>
 #include "../dimensoes_modelo.h"
+#include "../alvo_gpu.h"
 #include "interface.h"
 #include "roteamento.h"
 #include "porta_expansao.h"
@@ -554,8 +555,7 @@ inline void enfileirar_agrupamento_segmentos(Entrada e, Agrupamento a, hipStream
 
 /** CUs por WGP do gfx1151 em modo WGP (o runtime HIP relata os WGPs como multiprocessadores). */
 constexpr uint32_t CUS_POR_WGP = 2;
-/** WGPs do produto (Radeon 8060S: 40 CUs). */
-constexpr uint32_t WGPS = 40 / CUS_POR_WGP;
+constexpr uint32_t WGPS = napkin_gpu::wgps;
 /** SIMD32 por WGP (dois por CU). */
 constexpr uint32_t SIMDS_POR_WGP = 4;
 /** Teto de ondas residentes por SIMD no RDNA3.5. */
@@ -587,7 +587,7 @@ static_assert(TAMANHO_BLOCO % 32 == 0 && TAMANHO_BLOCO_REDUCAO % 32 == 0 && TAMA
  */
 inline uint32_t blocos_residentes_por_WGP(uint32_t VGPRs, uint32_t bytesLDS, uint32_t ondasPorCTA) {
     if(VGPRs == 0 || VGPRs > VGPRS_MAXIMOS_POR_ONDA || bytesLDS > BYTES_LDS_POR_WGP || ondasPorCTA == 0)
-        throw std::runtime_error("Large MoE: kernel resources outside the gfx1151 target");
+        throw std::runtime_error("Large MoE: kernel resources outside the GPU target");
     const uint32_t alocados = (VGPRs + GRANULO_VGPR - 1) / GRANULO_VGPR * GRANULO_VGPR;
     const uint32_t ondasPorSIMD = std::min(ONDAS_MAXIMAS_POR_SIMD, VGPRS_POR_SIMD / alocados);
     const uint32_t porVGPR = SIMDS_POR_WGP * ondasPorSIMD / ondasPorCTA;
